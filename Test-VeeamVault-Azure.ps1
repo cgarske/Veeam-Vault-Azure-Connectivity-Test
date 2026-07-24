@@ -7,18 +7,21 @@
     Veeam Vault Azure Connectivity Test with silent Azure DNS Zone Endpoint discovery.
 
 .DESCRIPTION
-    Tests outbound connectivity to selected Veeam and Azure endpoints on TCP 443.
-    Also tries to discover Azure DNS Zone Blob endpoints silently.
+    Tests outbound connectivity to selected Veeam, Azure and certificate service endpoints.
 
     The script checks:
     - DNS resolution
-    - TCP port 443 connectivity
+    - TCP connectivity
 
     The script does not check:
     - Authentication
     - Permissions
     - Successful login
     - Blob/container access
+
+.NOTES
+    Run this script on the machine from which connectivity must be validated,
+    for example the Veeam Backup Server or the Veeam Gateway Server.
 #>
 
 $ErrorActionPreference = "Continue"
@@ -78,6 +81,49 @@ function Resolve-HostSafe {
     }
 }
 
+function Add-Endpoint {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+
+        [Parameter(Mandatory = $true)]
+        [string]$HostName,
+
+        [Parameter(Mandatory = $true)]
+        [int]$Port,
+
+        [string]$AppliesTo = "VBR / Gateway",
+
+        [string]$Note = ""
+    )
+
+    $script:endpoints += [PSCustomObject]@{
+        Name      = $Name
+        HostName  = $HostName
+        Port      = $Port
+        AppliesTo = $AppliesTo
+        Note      = $Note
+    }
+}
+
+function Add-SkippedRequirement {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Destination,
+
+        [Parameter(Mandatory = $true)]
+        [int]$Port,
+
+        [string]$Reason
+    )
+
+    $script:skippedRequirements += [PSCustomObject]@{
+        Destination = $Destination
+        Port        = $Port
+        Reason      = $Reason
+    }
+}
+
 function Test-Endpoint {
     param(
         [Parameter(Mandatory = $true)]
@@ -101,14 +147,15 @@ function Test-Endpoint {
     }
 
     [PSCustomObject]@{
-        Status   = $overallStatus
-        Name     = $Endpoint.Name
-        HostName = $Endpoint.HostName
-        Port     = $Endpoint.Port
-        DNS      = if ($dnsOk) { "OK" } else { "FAIL" }
-        TCP      = if ($tcpOk) { "OK" } else { "FAIL" }
-        IPs      = if ($ips.Count -gt 0) { $ips -join ", " } else { "-" }
-        Note     = $Endpoint.Note
+        Status    = $overallStatus
+        AppliesTo = $Endpoint.AppliesTo
+        Name      = $Endpoint.Name
+        HostName  = $Endpoint.HostName
+        Port      = $Endpoint.Port
+        DNS       = if ($dnsOk) { "OK" } else { "FAIL" }
+        TCP       = if ($tcpOk) { "OK" } else { "FAIL" }
+        IPs       = if ($ips.Count -gt 0) { $ips -join ", " } else { "-" }
+        Note      = $Endpoint.Note
     }
 }
 
@@ -120,15 +167,6 @@ function Find-AzureDnsZoneBlobEndpoints {
 
     $foundEndpoints = @()
     $candidates = @()
-
-    # Microsoft documents the format as:
-    # <storage-account>.z[00-99].blob.storage.azure.net
-    #
-    # To be practical, this script checks both:
-    # z1, z2, ... z99
-    # z00, z01, ... z99
-    #
-    # Discovery is silent. Only matches are reported.
 
     foreach ($i in 0..99) {
         $candidates += "z$i"
@@ -176,101 +214,201 @@ Write-Host "  $storageAccount"
 Write-Host ""
 
 $endpoints = @()
+$skippedRequirements = @()
 
-$endpoints += [PSCustomObject]@{
-    Name     = "Veeam License Server"
-    HostName = "vbr.butler.veeam.com"
-    Port     = 443
-    Note     = "HTTPS"
-}
+# ---------------------------------------------------------------------
+# Veeam Backup Server / Veeam service endpoints
+# ---------------------------------------------------------------------
 
-$endpoints += [PSCustomObject]@{
-    Name     = "My Veeam Portal"
-    HostName = "my.veeam.com"
-    Port     = 443
-    Note     = "HTTPS"
-}
+Add-Endpoint `
+    -Name "Veeam License Server" `
+    -HostName "vbr.butler.veeam.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-$endpoints += [PSCustomObject]@{
-    Name     = "Veeam Cloud Portal"
-    HostName = "cloud.veeam.com"
-    Port     = 443
-    Note     = "HTTPS"
-}
+Add-Endpoint `
+    -Name "Veeam Auto License Update" `
+    -HostName "autolk.veeam.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-$endpoints += [PSCustomObject]@{
-    Name     = "Azure Blob Core"
-    HostName = "$storageAccount.blob.core.windows.net"
-    Port     = 443
-    Note     = "Standard Azure Blob endpoint"
-}
+Add-Endpoint `
+    -Name "My Veeam Portal" `
+    -HostName "my.veeam.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-$endpoints += [PSCustomObject]@{
-    Name     = "Azure Login Windows"
-    HostName = "login.windows.net"
-    Port     = 443
-    Note     = "HTTPS"
-}
+Add-Endpoint `
+    -Name "Veeam Cloud Portal" `
+    -HostName "cloud.veeam.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-$endpoints += [PSCustomObject]@{
-    Name     = "VDC Vault"
-    HostName = "vdc-vault.veeamdatacloud.com"
-    Port     = 443
-    Note     = "HTTPS"
-}
+Add-Endpoint `
+    -Name "Veeam Data Cloud Vault Integration" `
+    -HostName "vdc-vault-integration-prod.veeamdatacloud.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-$endpoints += [PSCustomObject]@{
-    Name     = "VDC Vault B2C Login"
-    HostName = "vdcvault.b2clogin.com"
-    Port     = 443
-    Note     = "HTTPS"
-}
+Add-Endpoint `
+    -Name "VDC Vault" `
+    -HostName "vdc-vault.veeamdatacloud.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-$endpoints += [PSCustomObject]@{
-    Name     = "Microsoft Online Login"
-    HostName = "login.microsoftonline.com"
-    Port     = 443
-    Note     = "HTTPS"
-}
+Add-Endpoint `
+    -Name "VDC Vault B2C Login" `
+    -HostName "vdcvault.b2clogin.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-$endpoints += [PSCustomObject]@{
-    Name     = "Veeam Login"
-    HostName = "login.veeam.com"
-    Port     = 443
-    Note     = "HTTPS"
-}
+Add-Endpoint `
+    -Name "Veeam Login" `
+    -HostName "login.veeam.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
 
-Write-Host "Searching for Azure DNS Zone Blob endpoint..." -ForegroundColor Cyan
+# ---------------------------------------------------------------------
+# Microsoft / Azure login endpoints
+# ---------------------------------------------------------------------
+
+Add-Endpoint `
+    -Name "Microsoft Online Login" `
+    -HostName "login.microsoftonline.com" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
+
+Add-Endpoint `
+    -Name "Azure Login Windows" `
+    -HostName "login.windows.net" `
+    -Port 443 `
+    -AppliesTo "VBR" `
+    -Note "HTTPS"
+
+# ---------------------------------------------------------------------
+# Azure Blob endpoints
+# ---------------------------------------------------------------------
+
+Add-Endpoint `
+    -Name "Azure Blob Core" `
+    -HostName "$storageAccount.blob.core.windows.net" `
+    -Port 443 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "Standard Azure Blob endpoint"
+
+# Silent Azure DNS Zone Endpoint discovery.
+# Only show output if there is a match.
 
 $dnsZoneEndpoints = Find-AzureDnsZoneBlobEndpoints -StorageAccount $storageAccount
 
 if ($dnsZoneEndpoints.Count -gt 0) {
-    Write-Host ""
     Write-Host "Azure DNS Zone Blob endpoint found:" -ForegroundColor Green
 
     $dnsZoneEndpoints |
         Format-Table Zone, HostName, IPs -AutoSize
 
     foreach ($dnsZoneEndpoint in $dnsZoneEndpoints) {
-        $endpoints += [PSCustomObject]@{
-            Name     = "Azure DNS Zone Blob Endpoint $($dnsZoneEndpoint.Zone)"
-            HostName = $dnsZoneEndpoint.HostName
-            Port     = 443
-            Note     = "Discovered by public DNS lookup"
-        }
+        Add-Endpoint `
+            -Name "Azure DNS Zone Blob Endpoint $($dnsZoneEndpoint.Zone)" `
+            -HostName $dnsZoneEndpoint.HostName `
+            -Port 443 `
+            -AppliesTo "VBR / Gateway" `
+            -Note "Discovered by public DNS lookup"
     }
 }
-else {
-    Write-Host "No Azure DNS Zone Blob endpoint found by public DNS lookup." -ForegroundColor Yellow
-}
+
+# Wildcard from requirement.
+# This is not directly testable as a literal hostname.
+
+Add-SkippedRequirement `
+    -Destination "* .blob.storage.azure.net" `
+    -Port 443 `
+    -Reason "Wildcard cannot be tested directly. Valid format is <storage-account>.zXX.blob.storage.azure.net and is discovered silently."
+
+# ---------------------------------------------------------------------
+# Certificate / CRL / OCSP endpoints from the screenshot
+# ---------------------------------------------------------------------
+
+Add-Endpoint `
+    -Name "DigiCert CA Certificates" `
+    -HostName "cacerts.digicert.com" `
+    -Port 443 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "Certificate service"
+
+Add-Endpoint `
+    -Name "GeoTrust CA Certificates" `
+    -HostName "cacerts.geotrust.com" `
+    -Port 443 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "Certificate service"
+
+Add-Endpoint `
+    -Name "Microsoft CA Issuers" `
+    -HostName "caissuers.microsoft.com" `
+    -Port 443 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "Certificate service"
+
+Add-Endpoint `
+    -Name "DigiCert CRL3" `
+    -HostName "crl3.digicert.com" `
+    -Port 443 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "Certificate Revocation List"
+
+Add-Endpoint `
+    -Name "DigiCert CRL4" `
+    -HostName "crl4.digicert.com" `
+    -Port 443 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "Certificate Revocation List"
+
+Add-Endpoint `
+    -Name "DigiCert OCSP" `
+    -HostName "ocsp.digicert.com" `
+    -Port 443 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "OCSP"
+
+Add-Endpoint `
+    -Name "Microsoft OCSP" `
+    -HostName "oneocsp.microsoft.com" `
+    -Port 80 `
+    -AppliesTo "VBR / Gateway" `
+    -Note "OCSP over HTTP"
+
+# ---------------------------------------------------------------------
+# Wildcard requirements from screenshot
+# ---------------------------------------------------------------------
+
+Add-SkippedRequirement `
+    -Destination "*.s2.us" `
+    -Port 80 `
+    -Reason "Wildcard cannot be tested directly without a concrete hostname."
+
+Add-SkippedRequirement `
+    -Destination "*.amazontrust.com" `
+    -Port 80 `
+    -Reason "Wildcard cannot be tested directly without a concrete hostname."
+
+# ---------------------------------------------------------------------
+# De-duplicate endpoints by HostName + Port
+# ---------------------------------------------------------------------
+
+$endpoints = $endpoints |
+    Sort-Object HostName, Port -Unique
 
 Write-Host ""
-Write-Host "Note:" -ForegroundColor Yellow
-Write-Host "  The incomplete endpoint '$storageAccount.blob.storage.azure.net' is not tested."
-Write-Host "  Valid Azure DNS Zone Blob endpoints use this format:"
-Write-Host "  $storageAccount.zXX.blob.storage.azure.net"
-Write-Host ""
-
 Write-Host "Total endpoints to test: $($endpoints.Count)" -ForegroundColor Cyan
 Write-Host ""
 
@@ -300,7 +438,7 @@ Write-Host "==============================================" -ForegroundColor Cya
 Write-Host ""
 
 $results |
-    Format-Table Status, Name, HostName, Port, DNS, TCP, Note -AutoSize
+    Format-Table Status, AppliesTo, Name, HostName, Port, DNS, TCP, Note -AutoSize
 
 $total = $results.Count
 $ok = ($results | Where-Object { $_.Status -eq "OK" }).Count
@@ -330,9 +468,6 @@ if ($dnsZoneEndpoints.Count -gt 0) {
         Write-Host "    $($dnsZoneEndpoint.HostName)"
     }
 }
-else {
-    Write-Host "  Azure DNS Zone Blob Endpoint(s): None found by public DNS lookup" -ForegroundColor Yellow
-}
 
 if ($fail -gt 0) {
     Write-Host ""
@@ -341,12 +476,12 @@ if ($fail -gt 0) {
 
     $results |
         Where-Object { $_.Status -eq "FAIL" } |
-        Format-Table Name, HostName, Port, DNS, TCP, Note -AutoSize
+        Format-Table AppliesTo, Name, HostName, Port, DNS, TCP, Note -AutoSize
 
     Write-Host ""
     Write-Host "Interpretation:" -ForegroundColor Yellow
     Write-Host "  DNS = FAIL  -> Hostname could not be resolved."
-    Write-Host "  TCP = FAIL  -> Hostname was resolved, but TCP port 443 is not reachable."
+    Write-Host "  TCP = FAIL  -> Hostname was resolved, but TCP port is not reachable."
     Write-Host ""
     Write-Host "Possible causes:"
     Write-Host "  - Outbound firewall rule blocks the connection"
@@ -354,6 +489,15 @@ if ($fail -gt 0) {
     Write-Host "  - DNS resolution issue"
     Write-Host "  - SSL inspection or network filtering"
     Write-Host "  - Storage Account name is wrong or not publicly resolvable"
+}
+
+if ($skippedRequirements.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Requirements not directly testable:" -ForegroundColor Yellow
+    Write-Host ""
+
+    $skippedRequirements |
+        Format-Table Destination, Port, Reason -AutoSize
 }
 
 Write-Host ""
